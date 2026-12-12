@@ -9,8 +9,11 @@ import com.intellij.collaboration.ui.toolwindow.ReviewToolwindowProjectViewModel
 import com.intellij.collaboration.util.URIUtil
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceIfCreated
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.coroutineToIndicator
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -26,11 +29,13 @@ import org.jetbrains.plugins.github.exceptions.GithubAuthenticationException
 import org.jetbrains.plugins.github.exceptions.GithubConfusingException
 import org.jetbrains.plugins.github.pullrequest.data.GHPRIdentifier
 import org.jetbrains.plugins.github.pullrequest.ui.GHPRConnectedProjectViewModel
+import org.jetbrains.plugins.github.pullrequest.ui.GHPRConnectedProjectViewModelBase
 import org.jetbrains.plugins.github.pullrequest.ui.GHPRProjectViewModel
 import org.jetbrains.plugins.github.pullrequest.ui.toolwindow.GHPRToolWindowTab
 import org.jetbrains.plugins.github.util.GHGitRepositoryMapping
 import org.jetbrains.plugins.github.util.GHHostedRepositoriesManager
 import java.io.IOException
+import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -69,6 +74,7 @@ internal class GitHubPullRequestsConnection private constructor(
      * Opens a view of the pull request and focuses it: its details tab in the tool window (which brings the tool window
      * to the front), or its timeline or diff editor tab.
      * Unlike `openPullRequestInfoAndTimeline(number)`, a missing PR is reported instead of silently ignored.
+     * Also looks up the pull request on the current branch again (see [refreshPullRequestOnCurrentBranch]).
      * @return false if the repository has no pull request with this number
      */
     suspend fun openPullRequestView(number: Long, kind: PullRequestView.Kind): Boolean {
@@ -79,8 +85,33 @@ internal class GitHubPullRequestsConnection private constructor(
                 PullRequestView.Kind.TIMELINE -> connected.openPullRequestTimeline(id, true)
                 PullRequestView.Kind.DIFF -> connected.openPullRequestDiff(id, true)
             }
+            refreshPullRequestOnCurrentBranch()
         }
         return true
+    }
+
+    /**
+     * Makes the GitHub plugin look up the pull request on the current branch again (one REST request per project,
+     * run asynchronously), in this project and in the other open projects connected to the same repository.
+     * The editor shows the changes of that pull request only, and the plugin looks it up only when the branch's upstream
+     * changes, so a pull request created outside the IDE after `git push -u` (e.g. with `gh pr create`) is missed otherwise.
+     *
+     * The result is kept per project, and an MCP call acts on one project, so the other projects (e.g. another solution
+     * of the same repository in the same IDE) would keep showing no changes. Only projects whose Pull Requests tool window
+     * is already connected to the repository are looked up again; nothing is opened or connected in them.
+     *
+     * It is done on every call: whether the opened pull request is the one on the current branch is unknown here
+     * (`prOnCurrentBranch` must not be read, and finding the current branch needs Git4Idea).
+     * If the editor already shows the pull request's changes, they disappear for a moment while it is looked up,
+     * the same as when the GitHub plugin reloads the list since 262.
+     */
+    private fun refreshPullRequestOnCurrentBranch() {
+        val others = ProjectManager.getInstance().openProjects.mapNotNull { project ->
+            if (project.isDisposed) return@mapNotNull null
+            // Not created if the project never used the GitHub plugin. Reading `value` does not start the flow.
+            project.serviceIfCreated<GHPRProjectViewModel>()?.connectedProjectVm?.value
+        }.filter { it !== connected && it.repository == connected.repository }
+        (listOf(connected) + others).forEach(::refreshPullRequestOnCurrentBranch)
     }
 
     /**
@@ -189,6 +220,45 @@ internal class GitHubPullRequestsConnection private constructor(
     )
 
     companion object {
+        private val LOG = logger<GitHubPullRequestsConnection>()
+
+        /**
+         * `GHPRConnectedProjectViewModelBase.refreshPrOnCurrentBranch()`, or null if it cannot be called.
+         * It is `protected final` with the same signature on 253 / 261 / 262 / 263 (the GitHub plugin calls it after
+         * creating a pull request in the IDE), and 253 and 261 have no public way to do the same, so it is called by reflection.
+         * `verifyPlugin` does not check reflection: if this fails (e.g. it is renamed in a later IDE),
+         * [refreshPullRequestOnCurrentBranch] falls back to reloading the list.
+         */
+        private val refreshPrOnCurrentBranchMethod: Method? by lazy {
+            try {
+                val method = GHPRConnectedProjectViewModelBase::class.java.getDeclaredMethod("refreshPrOnCurrentBranch")
+                if (method.trySetAccessible()) method
+                else null.also { LOG.warn("refreshPrOnCurrentBranch is not accessible") }
+            }
+            catch (e: NoSuchMethodException) {
+                null.also { LOG.warn("refreshPrOnCurrentBranch was not found", e) }
+            }
+            catch (e: SecurityException) {
+                null.also { LOG.warn("refreshPrOnCurrentBranch is not accessible", e) }
+            }
+        }
+
+        /** Makes the GitHub plugin look up the pull request on the current branch of [projectVm]'s project again. */
+        private fun refreshPullRequestOnCurrentBranch(projectVm: GHPRConnectedProjectViewModel) {
+            val method = refreshPrOnCurrentBranchMethod
+            if (method != null && projectVm is GHPRConnectedProjectViewModelBase) {
+                try {
+                    method.invoke(projectVm)
+                    return
+                }
+                catch (e: ReflectiveOperationException) {
+                    LOG.warn("Could not look up the pull request on the current branch; reloading the list instead", e)
+                }
+            }
+            // Since 262, reloading the list also looks up the pull request on the current branch (253 and 261 do not).
+            projectVm.listVm.refresh()
+        }
+
         private val CONNECT_TIMEOUT: Duration = 15.seconds
         private val STATUS_TIMEOUT: Duration = 500.milliseconds
 
