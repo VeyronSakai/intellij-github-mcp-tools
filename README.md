@@ -48,6 +48,8 @@ When `repository` is given and differs from the selected one, the tool window is
 
 The `github_open_pull_request_*` tools also make the IDE look up the pull request on the checked-out branch again,
 so the editor shows its changes even when it was created outside the IDE after the branch was pushed (e.g. with `gh pr create`).
+This is also done in the other open projects (e.g. another solution of the same repository) whose Pull Requests tool window
+is connected to the same repository.
 
 ## Requirements
 
