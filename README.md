@@ -46,6 +46,9 @@ This is an independent plugin and is not affiliated with or endorsed by GitHub o
 
 When `repository` is given and differs from the selected one, the tool window is switched to it first.
 
+The `github_open_pull_request_*` tools also make the IDE look up the pull request on the checked-out branch again,
+so the editor shows its changes even when it was created outside the IDE after the branch was pushed (e.g. with `gh pr create`).
+
 ## Requirements
 
 - IntelliJ Platform IDE 2025.3 (build 253) or later, e.g. IntelliJ IDEA or Rider
