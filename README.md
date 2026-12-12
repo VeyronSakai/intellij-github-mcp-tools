@@ -1,4 +1,5 @@
 # GitHub MCP Tools
+<!-- Temporary change to check #17 in a second project. This branch will be deleted. -->
 
 ![Build](https://github.com/VeyronSakai/intellij-github-mcp-tools/workflows/Build/badge.svg)
 [![Version](https://img.shields.io/jetbrains/plugin/v/35734.svg)](https://plugins.jetbrains.com/plugin/35734-github-mcp-tools)
