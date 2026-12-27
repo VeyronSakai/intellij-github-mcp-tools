@@ -2,12 +2,10 @@
 # - Pull requests are labeled from their branch names. On every push to main, release-drafter updates the release draft
 #   (release notes and the next version, from the labels of merged pull requests; see .github/release-drafter.yml).
 # - Run this workflow manually on main (Actions > Release > Run workflow, or `gh workflow run release.yml`) to release:
-#   the signed plugin is built with the draft's version, attached to the draft, and then the draft is published.
+#   the plugin is built with the draft's version, attached to the draft, and then the draft is published.
 #   The repository uses immutable releases, so assets must be attached before publishing.
 #
-# Signing requires the secrets PRIVATE_KEY, PRIVATE_KEY_PASSWORD and CERTIFICATE_CHAIN.
-# Publishing to JetBrains Marketplace also requires PUBLISH_TOKEN and the repository variable PUBLISH_TO_MARKETPLACE=true.
-# See https://plugins.jetbrains.com/docs/intellij/plugin-signing.html for more information.
+# No secrets are needed. To publish to JetBrains Marketplace, upload the zip of the release there by hand.
 
 name: Release
 on:
@@ -52,9 +50,9 @@ jobs:
         with:
           commitish: main
 
-  # Build and sign the plugin, attach it to the draft, publish to Marketplace if enabled, and publish the draft
+  # Build the plugin, attach it to the draft, and publish the draft
   release:
-    name: Publish Plugin
+    name: Publish release
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     needs: updateReleaseDraft
     runs-on: ubuntu-latest
@@ -91,34 +89,20 @@ jobs:
         with:
           cache-read-only: true
 
-      # Build and sign the plugin with the version of the release draft
-      - name: Sign Plugin
-        env:
-          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
-          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
-          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
+      # Build the plugin with the version of the release draft
+      - name: Build Plugin
         run: |
           if [ -z "$VERSION" ]; then
             echo "::error::release-drafter did not resolve a version."
             exit 1
           fi
-          ./gradlew signPlugin -PpluginVersion="$VERSION"
+          ./gradlew buildPlugin -PpluginVersion="$VERSION"
 
-      # Attach the signed plugin to the draft (assets cannot be added after publishing)
+      # Attach the plugin to the draft (assets cannot be added after publishing)
       - name: Upload Release Asset
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$VERSION" ./build/distributions/*-signed.zip --clobber
-
-      # Publish the plugin to JetBrains Marketplace, only when the repository variable PUBLISH_TO_MARKETPLACE is "true"
-      - name: Publish to Marketplace
-        if: ${{ vars.PUBLISH_TO_MARKETPLACE == 'true' }}
-        env:
-          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
-          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
-          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
-          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
-        run: ./gradlew publishPlugin -PpluginVersion="$VERSION"
+        run: gh release upload "$VERSION" ./build/distributions/*.zip --clobber
 
       # Publish the draft; the tag is created on the commit that was built
       - name: Publish Release
