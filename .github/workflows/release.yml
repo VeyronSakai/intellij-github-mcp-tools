@@ -2,12 +2,14 @@
 # - Pull requests are labeled from their branch names. On every push to main, release-drafter updates the release draft
 #   (release notes and the next version, from the labels of merged pull requests; see .github/release-drafter.yml).
 # - Run this workflow manually on main (Actions > Release > Run workflow, or `gh workflow run release.yml`) to release:
-#   the signed plugin is built with the draft's version, attached to the draft, and then the draft is published.
+#   1. The plugin is built with the draft's version and attached to the draft.
+#   2. If the repository variable PUBLISH_TO_MARKETPLACE is "true", the plugin is uploaded to JetBrains Marketplace.
+#      This waits for an approval, because the job uses the environment "release".
+#   3. The draft is published. Nothing is published if the approval is rejected or the upload fails.
 #   The repository uses immutable releases, so assets must be attached before publishing.
 #
-# Signing requires the secrets PRIVATE_KEY, PRIVATE_KEY_PASSWORD and CERTIFICATE_CHAIN.
-# Publishing to JetBrains Marketplace also requires PUBLISH_TOKEN and the repository variable PUBLISH_TO_MARKETPLACE=true.
-# See https://plugins.jetbrains.com/docs/intellij/plugin-signing.html for more information.
+# The only secret is PUBLISH_TOKEN (a Marketplace token), stored in the environment "release".
+# That environment is limited to the main branch and requires a review.
 
 name: Release
 on:
@@ -52,17 +54,14 @@ jobs:
         with:
           commitish: main
 
-  # Build and sign the plugin, attach it to the draft, publish to Marketplace if enabled, and publish the draft
-  release:
-    name: Publish Plugin
+  # Build the plugin and attach it to the draft
+  build:
+    name: Build release
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     needs: updateReleaseDraft
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    concurrency:
-      group: ${{ github.workflow }}-release
-      cancel-in-progress: false
     env:
       VERSION: ${{ needs.updateReleaseDraft.outputs.tag_name }}
     steps:
@@ -91,38 +90,84 @@ jobs:
         with:
           cache-read-only: true
 
-      # Build and sign the plugin with the version of the release draft
-      - name: Sign Plugin
-        env:
-          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
-          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
-          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
+      # Build the plugin with the version of the release draft
+      - name: Build Plugin
         run: |
           if [ -z "$VERSION" ]; then
             echo "::error::release-drafter did not resolve a version."
             exit 1
           fi
-          ./gradlew signPlugin -PpluginVersion="$VERSION"
+          ./gradlew buildPlugin -PpluginVersion="$VERSION"
 
-      # Attach the signed plugin to the draft (assets cannot be added after publishing)
+      # Hand the plugin over to the Marketplace job
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-plugin
+          path: ./build/distributions/*.zip
+          if-no-files-found: error
+
+      # Attach the plugin to the draft (assets cannot be added after publishing).
+      # Assets left by a release that was not completed are removed first.
       - name: Upload Release Asset
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$VERSION" ./build/distributions/*-signed.zip --clobber
+        run: |
+          gh release view "$VERSION" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+            gh release delete-asset "$VERSION" "$asset" --yes
+          done
+          gh release upload "$VERSION" ./build/distributions/*.zip
 
-      # Publish the plugin to JetBrains Marketplace, only when the repository variable PUBLISH_TO_MARKETPLACE is "true"
-      - name: Publish to Marketplace
-        if: ${{ vars.PUBLISH_TO_MARKETPLACE == 'true' }}
+  # Upload the plugin to JetBrains Marketplace after an approval.
+  # Only this job can read the Marketplace token, so it runs neither Gradle nor any action.
+  marketplace:
+    name: Publish to Marketplace
+    if: ${{ vars.PUBLISH_TO_MARKETPLACE == 'true' }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      actions: read
+    steps:
+      - name: Download Plugin
         env:
-          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
-          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
-          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
-          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
-        run: ./gradlew publishPlugin -PpluginVersion="$VERSION"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-plugin --dir plugin
 
-      # Publish the draft; the tag is created on the commit that was built
+      # See https://plugins.jetbrains.com/docs/marketplace/plugin-upload.html
+      - name: Upload Plugin
+        env:
+          PLUGIN_ID: io.github.veyronsakai.githubmcptools
+          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+        run: |
+          if [ -z "$PUBLISH_TOKEN" ]; then
+            echo "::error::PUBLISH_TOKEN is not set in the environment \"release\"."
+            exit 1
+          fi
+          # The token is passed on stdin to keep it out of the process list
+          printf 'Authorization: Bearer %s' "$PUBLISH_TOKEN" | curl --silent --show-error --fail-with-body \
+            --header @- \
+            --form-string "xmlId=$PLUGIN_ID" \
+            --form "file=@$(ls plugin/*.zip)" \
+            https://plugins.jetbrains.com/api/updates/upload
+
+  # Publish the draft, unless the Marketplace job was rejected or failed (it is skipped if publishing there is disabled)
+  publish:
+    name: Publish release
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.marketplace.result == 'success' || needs.marketplace.result == 'skipped') }}
+    needs: [ updateReleaseDraft, build, marketplace ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # The tag is created on the commit that was built. The version is fixed, because pull requests merged
+      # while waiting for the approval may have changed the version of the draft.
       - name: Publish Release
         uses: release-drafter/release-drafter@978bb0b30c5ee8cdd332ced253758157150d43f0 # v7.10.0
         with:
           publish: true
           commitish: ${{ github.sha }}
+          version: ${{ needs.updateReleaseDraft.outputs.tag_name }}
+          tag: ${{ needs.updateReleaseDraft.outputs.tag_name }}
+          name: ${{ needs.updateReleaseDraft.outputs.tag_name }}

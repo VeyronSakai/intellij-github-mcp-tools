@@ -17,7 +17,7 @@ This is an independent plugin and is not affiliated with or endorsed by GitHub o
 
 - From [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/35734-github-mcp-tools):
   <kbd>Settings</kbd> > <kbd>Plugins</kbd> > <kbd>Marketplace</kbd> > search for "GitHub MCP Tools" > <kbd>Install</kbd>
-- Manually: download `intellij-github-mcp-tools-<version>-signed.zip` from the [latest release](https://github.com/VeyronSakai/intellij-github-mcp-tools/releases/latest),
+- Manually: download the plugin zip from the [latest release](https://github.com/VeyronSakai/intellij-github-mcp-tools/releases/latest),
   then <kbd>Settings</kbd> > <kbd>Plugins</kbd> > <kbd>⚙️</kbd> > <kbd>Install Plugin from Disk...</kbd>
 
 ## Usage
